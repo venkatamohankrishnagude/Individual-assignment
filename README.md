@@ -14,9 +14,19 @@ python -m pip install -r requirements.txt
 
 The preparation script writes its outputs beside its input. Copy the workbook into the output folder before running it.
 
+PowerShell (Windows):
+
 ```powershell
 New-Item -ItemType Directory -Force outputs/chatgpt | Out-Null
 Copy-Item MLNN_assignment_data_2026A.xlsx outputs/chatgpt/MLNN_assignment_data_2026A.xlsx
+python chatgpt/prepare_data.py outputs/chatgpt/MLNN_assignment_data_2026A.xlsx
+python chatgpt/train_models.py outputs/chatgpt/cleaned_data.csv --output-dir outputs/chatgpt/model_outputs --cv-folds 5 --seed 42
+```
+
+Bash (macOS / Linux):
+
+```bash
+mkdir -p outputs/chatgpt && cp MLNN_assignment_data_2026A.xlsx outputs/chatgpt/MLNN_assignment_data_2026A.xlsx
 python chatgpt/prepare_data.py outputs/chatgpt/MLNN_assignment_data_2026A.xlsx
 python chatgpt/train_models.py outputs/chatgpt/cleaned_data.csv --output-dir outputs/chatgpt/model_outputs --cv-folds 5 --seed 42
 ```
@@ -33,8 +43,4 @@ python claude/train_models.py --data outputs/claude/verified/cleaned_data.csv --
 python claude/evaluate_models.py --predictions outputs/claude/model_outputs/test_predictions.csv --hyperparameters outputs/claude/model_outputs/best_hyperparameters.csv --data outputs/claude/verified/cleaned_data.csv --splits outputs/chatgpt/model_outputs/split_membership.csv --outdir outputs/claude/evaluation --n-jobs 2
 ```
 
-In `outputs/claude/`, the `verified/` folder contains the cleaning report, change log, cleaned data and exploratory plots. The `model_outputs/` folder contains predictions, tuning results and permutation feature importance (`feature_importance.csv`). The `evaluation/` folder contains the four model results, a table for the shared test records, four individual confusion matrices plus a 2x2 grid (`confusion_matrices_grid.png`), ROC/PR curves (`roc_pr_curves.png`), permutation feature importance (`feature_importance.png`), and XGBoost learning curves (`learning_curves_combined.png`).
-
-## Local workbook audit
-
-Run `python local_audit/clean_data.py` for a reference CSV and JSON audit in `outputs/local_audit/`. The Excel row IDs in all workflows are kept for traceability.
+In `outputs/claude/`, the `verified/` folder contains the cleaning report, change log, cleaned data and exploratory plots (`01_class_balance.png` -> Report Fig. 1, `02_feature_distributions.png` -> Fig. 2, `03_correlation_heatmap.png` -> Fig. 3). The `model_outputs/` folder contains predictions, tuning results and permutation feature importance (`feature_importance.csv`). The `evaluation/` folder contains the four model results, a table for the shared test records, four individual confusion matrices plus a 2x2 grid (`confusion_matrices_grid.png` -> Fig. 4), ROC/PR curves (`roc_pr_curves.png` -> Fig. 5), permutation feature importance (`feature_importance.png` -> Fig. 6), and XGBoost learning curves (`learning_curves_combined.png` -> Fig. 7). Original Excel row IDs are preserved in both workflows for traceability.
