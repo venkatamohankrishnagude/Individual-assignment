@@ -71,7 +71,6 @@ def main():
     bp_unit_mask = raw[bp_col].astype(str).str.contains(r"mm\s*hg", case=False, regex=True, na=False) if bp_col else pd.Series(False, index=raw.index)
     for c in predictors:
         cleaned[c] = cleaned[c].map(numeric_value)
-    restored_bp_count = int((bp_unit_mask & cleaned[bp_col].notna()).sum()) if bp_col else 0
     cleaned[TARGET] = cleaned[TARGET].map(target_value)
 
     # Plausibility bounds. Zero pregnancies is a valid value and is preserved.
@@ -110,44 +109,72 @@ def main():
     duplicate_mask = cleaned.duplicated(subset=predictors + [TARGET], keep="first")
     duplicate_excel_rows = cleaned.loc[duplicate_mask, "original_excel_row"].astype(int).tolist()
     cleaned = cleaned.loc[~duplicate_mask].copy()
+    restored_bp_count = int((bp_unit_mask.loc[cleaned.index] & cleaned[bp_col].notna()).sum()) if bp_col else 0
     cleaned.to_csv(out_dir / "cleaned_data.csv", index=False, na_rep="")
 
     # EDA plots generated from final de-duplicated cleaned data.
     sns.set_theme(style="whitegrid")
     counts = cleaned[TARGET].value_counts().sort_index()
-    plt.figure(figsize=(6, 4))
-    plt.bar(counts.index.astype(str), counts.values)
-    plt.xlabel("Target class (0 = negative, 1 = positive)")
-    plt.ylabel("Records")
-    plt.title("Class balance after cleaning and duplicate removal")
-    plt.tight_layout()
-    plt.savefig(out_dir / "class_balance.png", dpi=160)
-    plt.close()
-
-    plot_cols = [c for c in predictors if cleaned[c].notna().any()]
-    ncols = 3
-    nrows = int(np.ceil(len(plot_cols) / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(14, 3.6 * nrows))
-    axes = np.array(axes).reshape(-1)
-    for ax, c in zip(axes, plot_cols):
-        ax.hist(cleaned[c].dropna(), bins=25)
-        ax.set_title(f"Distribution: {c}")
-        ax.set_xlabel(c)
-        ax.set_ylabel("Frequency")
-    for ax in axes[len(plot_cols):]:
-        ax.remove()
-    fig.suptitle("Predictor feature distributions after cleaning", y=1.01)
-    fig.tight_layout()
-    fig.savefig(out_dir / "feature_distributions.png", dpi=160, bbox_inches="tight")
+    fig, ax = plt.subplots(figsize=(5.8, 1.2), layout="constrained")
+    ax.barh(["Negative (0)", "Positive (1)"], counts.values,
+            color=["#315c7c", "#c85a32"], height=0.48)
+    for position, count in enumerate(counts.values):
+        ax.text(count + 9, position, f"{count} ({count / counts.sum():.1%})",
+                va="center", fontsize=10)
+    ax.invert_yaxis()
+    ax.set(xlim=(0, counts.max() * 1.25), xlabel="Records")
+    ax.tick_params(labelsize=9)
+    fig.savefig(out_dir / "class_balance.png", dpi=220)
     plt.close(fig)
 
-    plt.figure(figsize=(10, 8))
-    corr = cleaned[predictors + [TARGET]].corr(numeric_only=True)
-    sns.heatmap(corr, annot=True, fmt=".2f", cmap="coolwarm", center=0, square=True)
-    plt.title("Pearson correlations: predictors and binary target")
-    plt.tight_layout()
-    plt.savefig(out_dir / "correlation_heatmap.png", dpi=160)
-    plt.close()
+    units = {
+        "Pregnancies": "count", "glucose_level (mg/dL)": "mg/dL",
+        "Blood Pressure": "mmHg", "SKIN_THICKNESS": "mm",
+        "Insulin (mu U/ml)": "mu U/ml", "BMI": "kg/m2",
+        "Diabetes_Pedigree_Func": "score", "Age": "years",
+    }
+    labels = {
+        "Pregnancies": "Pregnancies", "glucose_level (mg/dL)": "Glucose",
+        "Blood Pressure": "Blood pressure", "SKIN_THICKNESS": "Skin thickness",
+        "Insulin (mu U/ml)": "Insulin", "BMI": "BMI",
+        "Diabetes_Pedigree_Func": "Pedigree score", "Age": "Age",
+    }
+    plot_cols = [c for c in predictors if cleaned[c].notna().any()]
+    ncols = 4
+    nrows = int(np.ceil(len(plot_cols) / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(7.1, 1.48 * nrows),
+                             layout="constrained")
+    axes = np.array(axes).reshape(-1)
+    for ax, c in zip(axes, plot_cols):
+        vals = cleaned[c].dropna()
+        bins = np.histogram_bin_edges(vals, bins=20)
+        for cls, label, col_hex in ((0, "Negative (0)", "#315c7c"), (1, "Positive (1)", "#c85a32")):
+            ax.hist(cleaned.loc[cleaned[TARGET] == cls, c].dropna(), bins=bins, alpha=0.6,
+                    color=col_hex, label=label)
+        miss_n = int(cleaned[c].isna().sum())
+        ax.set_title(f"{labels.get(c, c)} ({miss_n} missing)", fontsize=9)
+        ax.set_xlabel(units.get(c, ""), fontsize=9)
+        ax.tick_params(labelsize=8)
+        ax.locator_params(axis="x", nbins=4)
+        ax.locator_params(axis="y", nbins=3)
+    axes[0].legend(fontsize=7.5)
+    fig.supylabel("Records", fontsize=9)
+    for ax in axes[len(plot_cols):]:
+        ax.remove()
+    fig.savefig(out_dir / "feature_distributions.png", dpi=220)
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(6.9, 2.65), layout="constrained")
+    corr = cleaned[predictors + [TARGET]].rename(
+        columns={**labels, TARGET: "Target"}
+    ).corr(numeric_only=True)
+    sns.heatmap(corr, ax=ax, annot=True, annot_kws={"fontsize": 8.5},
+                fmt=".2f", cmap="coolwarm", center=0, vmin=-1, vmax=1,
+                cbar_kws={"label": "Pearson r"})
+    ax.tick_params(labelsize=8.5)
+    plt.setp(ax.get_xticklabels(), rotation=24, ha="right")
+    fig.savefig(out_dir / "correlation_heatmap.png", dpi=220)
+    plt.close(fig)
 
     missing_counts = cleaned.isna().sum()
     class_counts = cleaned[TARGET].value_counts().sort_index()

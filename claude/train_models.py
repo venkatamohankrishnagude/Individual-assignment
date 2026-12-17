@@ -59,6 +59,7 @@ import pandas as pd
 import sklearn
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
+from sklearn.inspection import permutation_importance
 from sklearn.model_selection import GridSearchCV, StratifiedKFold
 from sklearn.pipeline import Pipeline
 
@@ -85,17 +86,24 @@ PARTITIONS = ("train", "test")
 
 GRIDS = {
     "random_forest": {
-        "model__n_estimators": [300, 500],
-        "model__max_depth": [None, 10],
-        "model__min_samples_leaf": [1, 3],
+        "model__n_estimators": [250, 500],
+        "model__max_depth": [None, 8],
+        "model__min_samples_leaf": [1, 3, 5],
+        "model__max_features": ["sqrt", 0.5],
     },
     "xgboost": {
         "model__n_estimators": [100, 200],
-        "model__max_depth": [3, 5],
-        "model__learning_rate": [0.05, 0.10],
+        "model__max_depth": [2, 3],
+        "model__learning_rate": [0.05],
+        "model__subsample": [0.8, 1.0],
+        "model__reg_lambda": [1.0, 5.0],
+        "model__scale_pos_weight": [1.0, 1.87],
     },
 }
-HYPERPARAMETER_COLUMNS = ["n_estimators", "max_depth", "min_samples_leaf", "learning_rate"]
+HYPERPARAMETER_COLUMNS = [
+    "n_estimators", "max_depth", "min_samples_leaf", "max_features",
+    "learning_rate", "subsample", "reg_lambda", "scale_pos_weight",
+]
 
 
 # --------------------------------------------------------------------------
@@ -228,6 +236,16 @@ def run_one(split: str, model_name: str, parts: dict, n_jobs: int):
         "y_prob_positive": prob,
     })
 
+    perm = permutation_importance(
+        gs.best_estimator_, X_te, y_te, scoring=SCORING,
+        n_repeats=20, random_state=SEED, n_jobs=1,
+    )
+    imp_rows = pd.DataFrame({
+        "split": split, "model": model_name, "feature": PREDICTORS,
+        "importance_mean": perm.importances_mean,
+        "importance_std": perm.importances_std,
+    })
+
     cvr = pd.DataFrame(gs.cv_results_)
     cv_rows = pd.DataFrame({
         "split": split, "model": model_name,
@@ -237,7 +255,7 @@ def run_one(split: str, model_name: str, parts: dict, n_jobs: int):
         "rank": cvr["rank_test_score"],
         "selected": cvr["rank_test_score"].eq(1) & (cvr.index == gs.best_index_),
     })
-    return row, preds, cv_rows
+    return row, preds, cv_rows, imp_rows
 
 
 # --------------------------------------------------------------------------
@@ -271,13 +289,13 @@ def main():
         import xgboost
         versions["xgboost"] = xgboost.__version__
 
-    best_rows, pred_frames, cv_frames = [], [], []
+    best_rows, pred_frames, cv_frames, imp_frames = [], [], [], []
     for sp, parts in partitions.items():
         for m in args.models:
             print(f"\n[{sp}] tuning {m} ({np.prod([len(v) for v in GRIDS[m].values()])} candidates x "
                   f"{N_FOLDS} folds) ...", flush=True)
-            row, preds, cv_rows = run_one(sp, m, parts, args.n_jobs)
-            best_rows.append(row); pred_frames.append(preds); cv_frames.append(cv_rows)
+            row, preds, cv_rows, imp_rows = run_one(sp, m, parts, args.n_jobs)
+            best_rows.append(row); pred_frames.append(preds); cv_frames.append(cv_rows); imp_frames.append(imp_rows)
             print(f"  best CV average precision = {row['best_cv_average_precision']:.4f} "
                   f"(+/- {row['cv_std_average_precision']:.4f})   params = {row['best_params_json']}   "
                   f"[{row['fit_seconds']} s]")
@@ -285,10 +303,12 @@ def main():
     best_df = pd.DataFrame(best_rows)
     pred_df = pd.concat(pred_frames, ignore_index=True)
     cv_df = pd.concat(cv_frames, ignore_index=True)
+    imp_df = pd.concat(imp_frames, ignore_index=True)
 
     best_df.to_csv(outdir / "best_hyperparameters.csv", index=False)
     pred_df.to_csv(outdir / "test_predictions.csv", index=False)
     cv_df.to_csv(outdir / "cv_results.csv", index=False)
+    imp_df.to_csv(outdir / "feature_importance.csv", index=False)
     info = {
         "created": datetime.now().isoformat(timespec="seconds"),
         "versions": versions,

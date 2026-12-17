@@ -21,7 +21,7 @@ python chatgpt/prepare_data.py outputs/chatgpt/MLNN_assignment_data_2026A.xlsx
 python chatgpt/train_models.py outputs/chatgpt/cleaned_data.csv --output-dir outputs/chatgpt/model_outputs --cv-folds 5 --seed 42
 ```
 
-Look in `outputs/chatgpt/` for the cleaning summary, cleaned CSV and three exploratory plots. The `model_outputs/` subfolder contains the four model results, confusion matrices in the results CSV, split memberships and two XGBoost learning curves.
+Look in `outputs/chatgpt/` for the cleaning summary, cleaned CSV and three exploratory plots. The `model_outputs/` subfolder contains the four model results, split memberships, confusion matrix grid (`confusion_matrices.png`), ROC/PR curves (`roc_pr_curves.png`), permutation feature importance (`feature_importance.png` / `.csv`), and two XGBoost learning curves.
 
 ## Claude workflow
 
@@ -29,11 +29,11 @@ Claude cleans the original workbook using its own script and reads the split fil
 
 ```powershell
 python claude/prepare_data.py --input MLNN_assignment_data_2026A.xlsx --outdir outputs/claude/verified
-python claude/train_models.py --data outputs/claude/verified/cleaned_data.csv --splits outputs/chatgpt/model_outputs/split_membership.csv --outdir outputs/claude/model_outputs --n-jobs 2
+python claude/train_models.py --data outputs/claude/verified/cleaned_data.csv --splits outputs/chatgpt/model_outputs/split_membership.csv --outdir outputs/claude/model_outputs --n-jobs 4
 python claude/evaluate_models.py --predictions outputs/claude/model_outputs/test_predictions.csv --hyperparameters outputs/claude/model_outputs/best_hyperparameters.csv --data outputs/claude/verified/cleaned_data.csv --splits outputs/chatgpt/model_outputs/split_membership.csv --outdir outputs/claude/evaluation --n-jobs 2
 ```
 
-In `outputs/claude/`, the `verified/` folder contains the cleaning report, change log, cleaned data and exploratory plots. The `model_outputs/` folder contains predictions and tuning results. The `evaluation/` folder contains the four model results, a table for the shared test records, four confusion matrix plots and two XGBoost learning curves.
+In `outputs/claude/`, the `verified/` folder contains the cleaning report, change log, cleaned data and exploratory plots. The `model_outputs/` folder contains predictions, tuning results and permutation feature importance (`feature_importance.csv`). The `evaluation/` folder contains the four model results, a table for the shared test records, four individual confusion matrices plus a 2x2 grid (`confusion_matrices_grid.png`), ROC/PR curves (`roc_pr_curves.png`), permutation feature importance (`feature_importance.png`), and XGBoost learning curves (`learning_curves_combined.png`).
 
 ## Local workbook audit
 

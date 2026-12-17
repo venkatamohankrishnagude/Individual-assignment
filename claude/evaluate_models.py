@@ -51,7 +51,8 @@ import pandas as pd
 import sklearn
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import (accuracy_score, average_precision_score, confusion_matrix,
-                             f1_score, precision_score, recall_score, roc_auc_score)
+                             f1_score, precision_recall_curve, precision_score,
+                             recall_score, roc_auc_score, roc_curve)
 from sklearn.model_selection import train_test_split
 
 try:
@@ -173,10 +174,15 @@ def xgb_learning_curve(sp: str, hp_row: pd.Series, data, splits, n_jobs: int):
     X_in_i, X_val_i = imp.transform(X_in), imp.transform(X_val)
 
     params = json.loads(hp_row["best_params_json"])
-    model = XGBClassifier(tree_method="hist", objective="binary:logistic", eval_metric="logloss",
-                          n_estimators=int(params["n_estimators"]), max_depth=int(params["max_depth"]),
-                          learning_rate=float(params["learning_rate"]),
-                          random_state=SEED, n_jobs=n_jobs, verbosity=0)
+    model = XGBClassifier(
+        tree_method="hist", objective="binary:logistic", eval_metric="logloss",
+        n_estimators=int(params["n_estimators"]), max_depth=int(params["max_depth"]),
+        learning_rate=float(params["learning_rate"]),
+        subsample=float(params.get("subsample", 1.0)),
+        reg_lambda=float(params.get("reg_lambda", 1.0)),
+        scale_pos_weight=float(params.get("scale_pos_weight", 1.0)),
+        random_state=SEED, n_jobs=n_jobs, verbosity=0,
+    )
     model.fit(X_in_i, y_in, eval_set=[(X_in_i, y_in), (X_val_i, y_val)], verbose=False)
     ev = model.evals_result()
     tr_ll, va_ll = ev["validation_0"]["logloss"], ev["validation_1"]["logloss"]
@@ -208,6 +214,123 @@ def plot_learning_curve(curve: pd.DataFrame, info: dict, sp: str, path: Path):
     plt.close(fig)
 
 
+def plot_confusion_grid(pred: pd.DataFrame, path: Path):
+    combos = [(sp, m) for sp in ("80_20", "70_30") for m in ("random_forest", "xgboost")]
+    fig, axes = plt.subplots(2, 2, figsize=(8.8, 7.2))
+    names = ["0 = Neg", "1 = Pos"]
+    cells = [["TN", "FP"], ["FN", "TP"]]
+    for ax, (sp, m) in zip(axes.ravel(), combos):
+        g = pred[(pred["split"] == sp) & (pred["model"] == m)]
+        if g.empty:
+            ax.set_visible(False)
+            continue
+        cm = confusion_matrix(g["y_true"], g["y_pred"], labels=[0, 1])
+        pct = cm / cm.sum(axis=1, keepdims=True)
+        ax.imshow(pct, cmap="Blues", vmin=0, vmax=1)
+        ax.set_xticks([0, 1], [f"Pred {n}" for n in names], fontsize=9)
+        ax.set_yticks([0, 1], [f"True {n}" for n in names], fontsize=9)
+        for i in range(2):
+            for j in range(2):
+                ax.text(j, i, f"{cells[i][j]}: {cm[i, j]}\n({pct[i, j]:.1%})",
+                        ha="center", va="center", fontsize=9.5,
+                        color="white" if pct[i, j] > 0.55 else "black")
+        ax.set_title(f"{MODEL_LABEL.get(m, m)} ({SPLIT_LABEL.get(sp, sp)})", fontsize=10.5)
+    fig.suptitle("Held-out test confusion matrices (threshold 0.5)", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
+def plot_roc_pr(pred: pd.DataFrame, path: Path):
+    fig, axes = plt.subplots(1, 2, figsize=(10.4, 4.2))
+    styles = {
+        ("80_20", "random_forest"): ("#4C78A8", "-", "RF 80/20"),
+        ("80_20", "xgboost"): ("#E4572E", "-", "XGB 80/20"),
+        ("70_30", "random_forest"): ("#4C78A8", "--", "RF 70/30"),
+        ("70_30", "xgboost"): ("#E4572E", "--", "XGB 70/30"),
+    }
+    for (sp, m), (col, ls, label) in styles.items():
+        g = pred[(pred["split"] == sp) & (pred["model"] == m)]
+        if g.empty:
+            continue
+        y, p = g["y_true"].to_numpy(), g["y_prob_positive"].to_numpy()
+        fpr, tpr, _ = roc_curve(y, p)
+        axes[0].plot(fpr, tpr, color=col, ls=ls, lw=1.7,
+                     label=f"{label} (AUC={roc_auc_score(y, p):.3f})")
+        prec, rec, _ = precision_recall_curve(y, p)
+        axes[1].plot(rec, prec, color=col, ls=ls, lw=1.7,
+                     label=f"{label} (AP={average_precision_score(y, p):.3f})")
+    axes[0].plot([0, 1], [0, 1], color="grey", ls=":", lw=1, label="Chance (0.500)")
+    axes[0].set(xlabel="False positive rate", ylabel="True positive rate", title="ROC curves")
+    axes[0].legend(fontsize=8.5, loc="lower right")
+    axes[0].grid(alpha=0.25)
+    pos_rate = float(pred["y_true"].mean())
+    axes[1].axhline(pos_rate, color="grey", ls=":", lw=1, label=f"Baseline ({pos_rate:.3f})")
+    axes[1].set(xlabel="Recall (positive)", ylabel="Precision (positive)", title="Precision-Recall curves")
+    axes[1].legend(fontsize=8.5, loc="lower left")
+    axes[1].grid(alpha=0.25)
+    fig.tight_layout()
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
+def plot_learning_curves_combined(curves: list[pd.DataFrame], curve_info: dict, path: Path):
+    fig, axes = plt.subplots(1, len(curves), figsize=(9.6, 3.8), sharey=True)
+    if len(curves) == 1:
+        axes = [axes]
+    for ax, curve in zip(axes, curves):
+        sp = curve["split"].iloc[0]
+        best = int(curve["validation_logloss"].idxmin())
+        best_r = int(curve.loc[best, "boosting_round"])
+        best_l = float(curve.loc[best, "validation_logloss"])
+        ax.plot(curve["boosting_round"], curve["train_logloss"], label="Train (internal 80%)", color="#4C78A8")
+        ax.plot(curve["boosting_round"], curve["validation_logloss"], label="Validation (internal 20%)", color="#E4572E")
+        ax.axvline(best_r, color="grey", ls="--", lw=1,
+                   label=f"Min val: r={best_r} ({best_l:.3f})")
+        p = curve_info[sp]["params"]
+        ax.set_title(f"{SPLIT_LABEL.get(sp, sp)} (depth {p['max_depth']}, lr {p['learning_rate']})", fontsize=10)
+        ax.set_xlabel("Boosting round")
+        ax.grid(alpha=0.25)
+        ax.legend(fontsize=8)
+    axes[0].set_ylabel("Log loss")
+    fig.suptitle("XGBoost log loss across boosting rounds (training partition only)", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
+def plot_feature_importance(imp_path: Path, out_path: Path):
+    pretty = {
+        "pregnancies": "Pregnancies", "glucose": "Glucose",
+        "blood_pressure": "Blood pressure", "skin_thickness": "Skin thickness",
+        "insulin": "Insulin", "bmi": "BMI",
+        "diabetes_pedigree_function": "Pedigree func", "age": "Age",
+    }
+    imp = pd.read_csv(imp_path)
+    sub = imp[imp["split"] == "80_20"].copy()
+    piv = sub.pivot(index="feature", columns="model", values="importance_mean")
+    err = sub.pivot(index="feature", columns="model", values="importance_std")
+    order = piv.mean(axis=1).sort_values(ascending=True).index
+    y = np.arange(len(order))
+    h = 0.36
+    fig, ax = plt.subplots(figsize=(8.0, 4.3))
+    if "random_forest" in piv.columns:
+        ax.barh(y - h / 2, piv.loc[order, "random_forest"], xerr=err.loc[order, "random_forest"],
+                height=h, color="#4C78A8", label="Random Forest", capsize=3)
+    if "xgboost" in piv.columns:
+        ax.barh(y + h / 2, piv.loc[order, "xgboost"], xerr=err.loc[order, "xgboost"],
+                height=h, color="#E4572E", label="XGBoost", capsize=3)
+    ax.axvline(0, color="grey", lw=0.9)
+    ax.set_yticks(y, [pretty.get(f, f) for f in order])
+    ax.set_xlabel("Permutation importance (drop in Average Precision, 80/20 test)")
+    ax.set_title("Permutation feature importance (mean +/- SD, 20 repeats)")
+    ax.legend(loc="lower right")
+    ax.grid(axis="x", alpha=0.25)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=180)
+    plt.close(fig)
+
+
 # --------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -216,6 +339,8 @@ def main():
     ap.add_argument("--data", default=str(Path("outputs") / "cleaned_data.csv"))
     ap.add_argument("--splits", default="split_membership.csv")
     ap.add_argument("--outdir", default="evaluation_outputs")
+    ap.add_argument("--feature-importance", default=None,
+                    help="Optional feature_importance.csv (defaults to sibling of --predictions if present)")
     ap.add_argument("--n-jobs", type=int, default=-1)
     args = ap.parse_args()
 
@@ -246,9 +371,15 @@ def main():
                        "subset_relationship": ("80_20 test is a subset of 70_30 test" if test_sets["80_20"] <= test_sets["70_30"]
                                                else "test sets overlap only partially")}
 
-    # ---- 2. confusion matrices
+    # ---- 2. confusion matrices & ROC/PR curves
     for (sp, m), g in pred.groupby(["split", "model"], sort=False):
         plot_confusion(g, sp, m, out / f"confusion_matrix_{sp}_{m}.png")
+    plot_confusion_grid(pred, out / "confusion_matrices_grid.png")
+    plot_roc_pr(pred, out / "roc_pr_curves.png")
+
+    imp_path = Path(args.feature_importance) if args.feature_importance else Path(args.predictions).parent / "feature_importance.csv"
+    if imp_path.exists():
+        plot_feature_importance(imp_path, out / "feature_importance.png")
 
     # ---- 3. XGBoost learning curves (training records only)
     versions = {"python": platform.python_version(), "numpy": np.__version__,
@@ -264,6 +395,7 @@ def main():
         curves.append(curve); curve_info[r["split"]] = info
     if curves:
         pd.concat(curves).to_csv(out / "learning_curve_data.csv", index=False)
+        plot_learning_curves_combined(curves, curve_info, out / "learning_curves_combined.png")
     else:
         print("NOTE: no XGBoost rows in the hyperparameters file, so no learning curves were drawn.\n")
 

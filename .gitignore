@@ -1,0 +1,11 @@
+__pycache__/
+.venv/
+/outputs/
+/*.pdf
+/chatgpt/*.csv
+/chatgpt/*.png
+/chatgpt/cleaning_report.txt
+/claude/*.csv
+/claude/*.png
+/claude/cleaning_report.txt
+/claude/run_info.json
